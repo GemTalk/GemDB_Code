@@ -23,10 +23,12 @@ import { createDatabaseWithPython, Fixture, haveTestExtent, makeFixture } from '
  * it lists under Runtime and System, and what Grail says is deployed.
  *
  * Both run as the view runs them, in the extension's own session through
- * `extensionQuery`. The deployed read depends on the bundled Grail: one
- * without `gemdb.modules.deployed()` answers "too old", which is what the view
- * says then, and one with it answers rows, which these tests then follow
- * through a deploy, an edit on disk and an edit in the database.
+ * `extensionQuery`. The deployed read depends on the bundled Grail and the
+ * engine's Rowan: a Grail without `gemdb.modules.deployed()` answers "Grail too
+ * old", one with it on a Rowan without the source registry answers "Rowan too
+ * old" (what the view says in each case), and with both it answers rows, which
+ * these tests then follow through a deploy, an edit on disk and an edit in the
+ * database.
  */
 
 const ext = process.cwd();
@@ -90,14 +92,16 @@ describe.skipIf(!haveExtent || !canMakeFixture())('the Packages view, on a real 
     expect(groups.map((g) => g.kind === 'group' && g.label)).toContain('System');
   });
 
-  it('reads what is deployed, or says the bundled Grail is too old', async () => {
+  it('reads what is deployed, or says which of Grail and Rowan is too old', async () => {
+    // A Grail without gemdb.modules says grail-too-old; one with it, on an engine whose Rowan has
+    // no source registry (4.0.0.a8 and earlier), says rowan-too-old; both are what the view shows.
     const answer = await readDeployed();
-    expect(['ok', 'grail-too-old']).toContain(answer.state);
+    expect(['ok', 'grail-too-old', 'rowan-too-old']).toContain(answer.state);
   });
 
   it('sees a module deployed from another session, and how it stands against its file', async () => {
     const before = await readDeployed();
-    if (before.state !== 'ok') return; // a Grail without gemdb.modules: the test above covers it
+    if (before.state !== 'ok') return; // Grail or Rowan too old for it: the test above covers that
     expect(before.modules.map((m) => m.name)).not.toContain('pkgview_probe');
 
     const file = path.join(project, 'pkgview_probe.py');
