@@ -141,7 +141,11 @@ export function activate(context: vscode.ExtensionContext): void {
   packagesView.refresh = () => packages.refresh();
   // The Inspector opens from a Variables row or a Persisted Objects row.
   context.subscriptions.push(registerInspector(extensionPath, savedObjects));
-  const notebooks = new GemDbNotebookController(extensionPath, () => savedObjects.refresh());
+  // After a cell both re-read: a cell is where commits, and imports, happen.
+  const notebooks = new GemDbNotebookController(extensionPath, () => {
+    savedObjects.refresh();
+    packages.refresh();
+  });
   context.subscriptions.push(notebooks);
 
   // The MCP server is offered to this editor for free: VS Code has an API for

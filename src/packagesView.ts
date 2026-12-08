@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { isExternalDatabase } from './config';
 import { grailLabel, grailNeedsUpdate, onDidAttemptGrailInstall } from './grail';
 import { mcpLabel } from './mcp';
-import { installedGrailStamp, installedMcpStamp } from './paths';
+import { installedGrailStamp, installedMcpStamp, mcpRouterStatePath } from './paths';
 import { errorMessage, log } from './log';
 import {
   DEPLOYED_QUERY,
@@ -42,9 +42,13 @@ import { extensionQuery } from './savedObjects';
  *
  * It reads `gemdb.modules.deployed()` in the extension's own session, queued
  * with the other views' reads there (`extensionQuery`: a session runs one
- * evaluation at a time), only when it is shown and when the database starts or
- * stops, never on a timer. Whether a file has changed is the extension's own
- * comparison of the file with the source the database holds, so saving a file
+ * evaluation at a time), after an abort so it sees what is committed now. It
+ * reads at the moments what is deployed can change, never on a timer: when it
+ * is shown, when the database starts or stops, when Grail finishes installing,
+ * after a notebook cell, when a GemDB terminal (the Shell, a file run) closes,
+ * and when the MCP server starts or stops. Whether a file has changed is the
+ * extension's own comparison of the file with the source the database holds,
+ * so saving a file, or coming back to the window after editing elsewhere,
  * re-colours the view without asking the database anything.
  */
 
@@ -118,6 +122,23 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
     if (!this.files.has(file)) return;
     this.files.set(file, readText(file));
     this.rebuild();
+  }
+
+  /**
+   * Coming back to the window: a deployed module's file may have been edited
+   * elsewhere. Read the files again and re-colour if any changed; the database
+   * is not asked.
+   */
+  recheckFiles(): void {
+    let changed = false;
+    for (const [file, text] of this.files) {
+      const now = readText(file);
+      if (now !== text) {
+        this.files.set(file, now);
+        changed = true;
+      }
+    }
+    if (changed) this.rebuild();
   }
 
   /** The deployed module a document of the deployed scheme shows. */
@@ -317,6 +338,9 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       return;
     }
     try {
+      // A fresh view: the session otherwise sees the database as of its last
+      // transaction, and would miss a module or project committed since.
+      await extensionQuery(`System abortTransaction. 'fresh' encodeAsUTF8`);
       const result = parsePythonAnswer(await extensionQuery(oneShotPythonQuery(DEPLOYED_QUERY)));
       if (result.value.startsWith('Error')) throw new Error(result.value);
       this.answer = parseDeployed(result.output);
@@ -396,6 +420,23 @@ function readText(file: string): string | undefined {
   }
 }
 
+/**
+ * The MCP server's project comes and goes with the server: GemDB writes the
+ * router's state file when it starts the server, and removes it when it stops.
+ */
+function mcpRouterWatcher(changed: () => void): vscode.Disposable {
+  const file = mcpRouterStatePath();
+  const watcher = vscode.workspace.createFileSystemWatcher(
+    new vscode.RelativePattern(path.dirname(file), path.basename(file)),
+  );
+  return vscode.Disposable.from(
+    watcher,
+    watcher.onDidCreate(changed),
+    watcher.onDidChange(changed),
+    watcher.onDidDelete(changed),
+  );
+}
+
 function moduleOf(row: Row | undefined): DeployedModule | undefined {
   return row?.kind === 'module' ? row.module : undefined;
 }
@@ -419,6 +460,14 @@ export function registerPackages(context: vscode.ExtensionContext): PackagesProv
     vscode.commands.registerCommand('gemdb.packages.refresh', () => view.refresh()),
     // Grail's install finished (or failed): what it says now is worth reading.
     onDidAttemptGrailInstall(() => view.refresh()),
+    // The GemDB Shell and file runs import and commit in their own processes.
+    vscode.window.onDidCloseTerminal((terminal) => {
+      if (terminal.name.startsWith('GemDB')) view.refresh();
+    }),
+    vscode.window.onDidChangeWindowState((state) => {
+      if (state.focused) view.recheckFiles();
+    }),
+    mcpRouterWatcher(() => view.refresh()),
     vscode.commands.registerCommand('gemdb.packages.openFile', async (row: Row) => {
       const module = moduleOf(row);
       if (!module || !hasFile(module)) return;

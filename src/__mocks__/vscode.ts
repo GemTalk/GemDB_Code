@@ -64,6 +64,13 @@ export function __resetSettings(): void {
 /** Command ids registered so far, so a test can assert on them or invoke one. */
 export const __commands = new Map<string, (...args: unknown[]) => unknown>();
 
+export class RelativePattern {
+  constructor(
+    readonly base: string,
+    readonly pattern: string,
+  ) {}
+}
+
 export class Disposable {
   constructor(private readonly callOnDispose: () => void) {}
   static from(...disposables: { dispose(): unknown }[]): Disposable {
@@ -721,6 +728,16 @@ export const workspace = {
   /** The Packages view's deployed-source documents. */
   registerTextDocumentContentProvider(_scheme: string, _provider: unknown): Disposable {
     return new Disposable(() => {});
+  },
+  /** The Packages view watches the MCP router's state file; nothing changes here. */
+  createFileSystemWatcher(_pattern: unknown) {
+    const none = (_listener: (uri: unknown) => void): Disposable => new Disposable(() => {});
+    return {
+      onDidCreate: none,
+      onDidChange: none,
+      onDidDelete: none,
+      dispose(): void {},
+    };
   },
   onDidChangeConfiguration(listener: ConfigurationListener): Disposable {
     __configurationListeners.push(listener);
