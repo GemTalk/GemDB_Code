@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEPLOYED_QUERY,
+  LoadedNode,
+  PROJECTS_QUERY,
+  loadedGroups,
+  parseProjects,
   DeployedModule,
   ModuleStatus,
   PackageNode,
@@ -274,5 +278,77 @@ describe('reading what is deployed', () => {
         { kind: 'added', name: 'extra', old: null, new: 'def extra(): ...' },
       ]),
     ).toBe('RATE changed, extra added');
+  });
+});
+
+describe('the Rowan projects below the apps', () => {
+  // As a 4.0.0.a9 stone with Grail and the MCP server answered PROJECTS_QUERY.
+  const answer = [
+    'Announcements\tdf066fc\tfalse\t/gs/projects/Announcements\t3',
+    'Grail\tccde366\tfalse\t/root/grail\t12',
+    'Mcp\t7ab1067\tfalse\t/root/mcp\t6',
+    'Rowan\t9bef1eb33\tfalse\t/gs/rowan3\t57',
+    'UnPackaged\t\ttrue\t\t7',
+    '',
+  ].join('\n');
+
+  function render(nodes: LoadedNode[], depth = 0): string[] {
+    return nodes.flatMap((n) => [
+      `${'  '.repeat(depth)}${
+        n.kind === 'group'
+          ? n.label
+          : n.kind === 'loaded'
+            ? `${n.label} ${n.project.commit}${n.project.dirty ? ' *' : ''}`
+            : `Python standard library (${n.modules})`
+      }`,
+      ...render(n.children, depth + 1),
+    ]);
+  }
+
+  it('reads one project a line, a project with no repository included', () => {
+    const projects = parseProjects(answer);
+    expect(projects.map((p) => p.name)).toEqual([
+      'Announcements',
+      'Grail',
+      'Mcp',
+      'Rowan',
+      'UnPackaged',
+    ]);
+    expect(projects[4]).toEqual({
+      name: 'UnPackaged',
+      commit: '',
+      dirty: true,
+      root: '',
+      packages: 7,
+    });
+  });
+
+  it('puts what GemDB installs under Runtime and what came with the engine under System', () => {
+    expect(render(loadedGroups(parseProjects(answer), 214))).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+      '    Python standard library (214)',
+      '  MCP server 7ab1067',
+      'System',
+      '  Announcements df066fc',
+      '  Rowan 9bef1eb33',
+      '  UnPackaged  *',
+    ]);
+  });
+
+  it("leaves out a group with nothing in it, and Grail's library when none is deployed", () => {
+    const onlyEngine = parseProjects('Rowan\t9bef1eb33\tfalse\t/gs/rowan3\t57\n');
+    expect(render(loadedGroups(onlyEngine, 0))).toEqual(['System', '  Rowan 9bef1eb33']);
+    expect(render(loadedGroups(parseProjects('Grail\tccde366\tfalse\t/r\t12\n'), 0))).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+    ]);
+    expect(loadedGroups([], 0)).toEqual([]);
+  });
+
+  it('asks Rowan for every project, guarding each field', () => {
+    expect(PROJECTS_QUERY).toContain('projectNames');
+    expect(PROJECTS_QUERY).toContain('loadedCommitId');
+    expect(PROJECTS_QUERY).toContain('on: Error do:');
   });
 });

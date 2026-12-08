@@ -3,19 +3,26 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isExternalDatabase } from './config';
-import { grailNeedsUpdate, onDidAttemptGrailInstall } from './grail';
+import { grailLabel, grailNeedsUpdate, onDidAttemptGrailInstall } from './grail';
+import { mcpLabel } from './mcp';
+import { installedGrailStamp, installedMcpStamp } from './paths';
 import { errorMessage, log } from './log';
 import {
   DEPLOYED_QUERY,
   DeployedAnswer,
   DeployedModule,
+  LoadedNode,
+  LoadedProject,
   MESSAGES,
   ModuleStatus,
   PackageNode,
+  PROJECTS_QUERY,
   buildTree,
   editsSummary,
   hasFile,
+  loadedGroups,
   parseDeployed,
+  parseProjects,
   projectRoot,
   shortPath,
   statusOf,
@@ -28,7 +35,9 @@ import { extensionQuery } from './savedObjects';
 /**
  * The Packages view: what Python is deployed in the database, by app, project
  * and module, and how each module stands against its file (docs/packages.md,
- * step 5). Read-only: it opens files, shows the source a module was built
+ * step 5); then, collapsed, the Rowan projects loaded under it: Runtime (what
+ * GemDB installs, Grail and the MCP server) and System (what came with the
+ * engine). Read-only: it opens files, shows the source a module was built
  * from, and compares the two, and deploys nothing.
  *
  * It reads `gemdb.modules.deployed()` in the extension's own session, queued
@@ -42,7 +51,7 @@ import { extensionQuery } from './savedObjects';
 export const VIEW_ID = 'gemdbPackages';
 export const DEPLOYED_SCHEME = 'gemdb-deployed';
 
-type Row = PackageNode | { kind: 'message'; text: string };
+type Row = PackageNode | LoadedNode | { kind: 'message'; text: string };
 
 /** The deployed source of `module` as a read-only document. */
 export function deployedUri(module: DeployedModule): vscode.Uri {
@@ -78,6 +87,8 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   private readonly emitter = new vscode.EventEmitter<Row | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
   private answer: DeployedAnswer | undefined;
+  /** The Rowan projects loaded, as last read; undefined when they could not be read. */
+  private projects: LoadedProject[] | undefined;
   private failure: string | undefined;
   private running = false;
   private tree: Row[] | undefined;
@@ -125,6 +136,43 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       case 'message': {
         const item = new vscode.TreeItem(row.text, None);
         item.tooltip = row.text;
+        return item;
+      }
+      case 'group': {
+        const item = new vscode.TreeItem(row.label, Collapsed);
+        item.iconPath = new vscode.ThemeIcon(
+          row.label === 'Runtime' ? 'server-process' : 'library',
+        );
+        item.tooltip =
+          row.label === 'Runtime'
+            ? 'What GemDB installs for your Python to run on. It changes when GemDB updates.'
+            : 'What came with the database engine. It changes when the engine does.';
+        return item;
+      }
+      case 'loaded': {
+        const item = new vscode.TreeItem(row.label, row.children.length ? Collapsed : None);
+        const p = row.project;
+        // A marker, not words, for a project changed since it was loaded, as Iceberg shows it.
+        item.description = `${p.commit || 'no commit'}${p.dirty ? ' *' : ''}`;
+        item.iconPath = new vscode.ThemeIcon(
+          'package',
+          p.dirty ? new vscode.ThemeColor('gitDecoration.modifiedResourceForeground') : undefined,
+        );
+        const md = new vscode.MarkdownString();
+        md.appendMarkdown(`**${p.name}**`);
+        if (row.label !== p.name) md.appendMarkdown(` (${row.label})`);
+        md.appendMarkdown(`\n\nLoaded from commit \`${p.commit || 'unknown'}\``);
+        if (p.root) md.appendMarkdown(` at \`${p.root}\``);
+        md.appendMarkdown(`\n\n${p.packages} package${p.packages === 1 ? '' : 's'}`);
+        if (p.dirty) md.appendMarkdown('\n\nChanged in the database since it was loaded.');
+        item.tooltip = md;
+        return item;
+      }
+      case 'stdlib': {
+        const item = new vscode.TreeItem('Python standard library', None);
+        item.description = `${row.modules} modules`;
+        item.iconPath = new vscode.ThemeIcon('library');
+        item.tooltip = 'The Python modules that ship with Grail and are deployed in the database.';
         return item;
       }
       case 'app': {
@@ -217,7 +265,7 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   }
 
   getChildren(row?: Row): Row[] {
-    if (row) return row.kind === 'message' ? [] : row.children;
+    if (row) return row.kind === 'message' ? [] : (row.children as Row[]);
     if (this.tree) return this.tree;
     void this.load();
     return [{ kind: 'message', text: MESSAGES.reading }];
@@ -257,6 +305,12 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       this.failure = errorMessage(e);
       log(`Packages: could not read what is deployed: ${this.failure}`);
     }
+    try {
+      this.projects = withInstalledCommits(parseProjects(await extensionQuery(PROJECTS_QUERY)));
+    } catch (e) {
+      this.projects = undefined;
+      log(`Packages: could not read the loaded Rowan projects: ${errorMessage(e)}`);
+    }
     this.files = new Map();
     if (this.answer?.state === 'ok') {
       for (const module of this.answer.modules) {
@@ -274,20 +328,43 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       this.tree = [{ kind: 'message', text: MESSAGES.installing }];
     } else if (this.failure !== undefined) {
       this.tree = [{ kind: 'message', text: `Could not read what is deployed: ${this.failure}` }];
-    } else if (this.answer?.state === 'grail-too-old') {
-      this.tree = [{ kind: 'message', text: MESSAGES.grailTooOld }];
-    } else if (this.answer?.state === 'rowan-too-old') {
-      this.tree = [{ kind: 'message', text: MESSAGES.rowanTooOld }];
-    } else if (this.answer?.state === 'ok') {
-      const nodes = buildTree(
-        this.answer.modules,
-        (m) => this.statusOf(m),
-        (m) => projectRoot(m, (file) => fs.existsSync(file)),
-      );
-      this.tree = nodes.length ? nodes : [{ kind: 'message', text: MESSAGES.empty }];
+    } else {
+      let own: Row[] = [];
+      if (this.answer?.state === 'grail-too-old') {
+        own = [{ kind: 'message', text: MESSAGES.grailTooOld }];
+      } else if (this.answer?.state === 'rowan-too-old') {
+        own = [{ kind: 'message', text: MESSAGES.rowanTooOld }];
+      } else if (this.answer?.state === 'ok') {
+        const nodes = buildTree(
+          this.answer.modules,
+          (m) => this.statusOf(m),
+          (m) => projectRoot(m, (file) => fs.existsSync(file)),
+        );
+        own = nodes.length ? nodes : [{ kind: 'message', text: MESSAGES.empty }];
+      }
+      const builtin = this.answer?.state === 'ok' ? (this.answer.builtinCount ?? 0) : 0;
+      this.tree = [...own, ...loadedGroups(this.projects ?? [], builtin)];
     }
     this.emitter.fire(undefined);
   }
+}
+
+/**
+ * Grail and the MCP server are staged as plain files, not git checkouts, so
+ * Rowan was never told their commit: take it from the stamp GemDB wrote when
+ * it installed each one.
+ */
+function withInstalledCommits(projects: LoadedProject[]): LoadedProject[] {
+  const stamped: Record<string, () => string> = {
+    Grail: () => grailLabel(installedGrailStamp()),
+    Mcp: () => mcpLabel(installedMcpStamp()),
+  };
+  return projects.map((p) => {
+    const fromStamp = stamped[p.name];
+    if (p.commit || !fromStamp) return p;
+    const label = fromStamp();
+    return label === 'unknown' ? p : { ...p, commit: label };
+  });
 }
 
 /** A file's text, or undefined when this machine cannot read it. */

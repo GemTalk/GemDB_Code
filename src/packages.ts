@@ -315,14 +315,15 @@ except (ImportError, AttributeError):
     print(_json.dumps({"state": "grail-too-old"}))
 else:
     try:
-        print(_json.dumps({"state": "ok", "modules": [_d for _d in _deployed() if not _d["builtin"]]}))
+        _rows = _deployed()
+        print(_json.dumps({"state": "ok", "builtinCount": sum(1 for _d in _rows if _d["builtin"]), "modules": [_d for _d in _rows if not _d["builtin"]]}))
     except NotImplementedError:
         print(_json.dumps({"state": "rowan-too-old"}))
 `;
 
 /** What the deployed query answered. */
 export type DeployedAnswer =
-  | { state: 'ok'; modules: DeployedModule[] }
+  | { state: 'ok'; modules: DeployedModule[]; builtinCount?: number }
   | { state: 'grail-too-old' }
   | { state: 'rowan-too-old' };
 
@@ -352,3 +353,92 @@ export const MESSAGES = {
   rowanTooOld:
     "This database's Rowan is too old for Packages: it does not record deployed modules.",
 } as const;
+
+/** A Rowan project loaded in the database: Grail, the MCP server, the engine's own. */
+export interface LoadedProject {
+  name: string;
+  /** The commit it was loaded from; empty when Rowan was not told one. */
+  commit: string;
+  /** Changed in the database since it was loaded. */
+  dirty: boolean;
+  /** Where it was loaded from; empty when Rowan cannot say. */
+  root: string;
+  packages: number;
+}
+
+/**
+ * The projects GemDB installs for Python to run on, in the order shown, with
+ * what to call them: the rest of what Rowan has loaded came with the engine.
+ */
+export const RUNTIME_PROJECTS: readonly { project: string; label: string }[] = [
+  { project: 'Grail', label: 'Grail' },
+  { project: 'Mcp', label: 'MCP server' },
+];
+
+/**
+ * Smalltalk answering one line per loaded Rowan project: name, loaded commit,
+ * dirty, where it was loaded from, and how many packages, tab-separated. Each
+ * field is guarded: a project Rowan has no repository for (UnPackaged) cannot
+ * say where it came from, and that must not lose the others.
+ */
+export const PROJECTS_QUERY = `| rowan out field |
+rowan := System myUserProfile symbolList objectNamed: #'Rowan'.
+rowan isNil ifTrue: [^ ''].
+out := WriteStream on: String new.
+field := [:block | | v | v := [block value] on: Error do: [:e | e return: '']. v isNil ifTrue: [''] ifFalse: [v asString]].
+rowan projectNames asSortedCollection do: [:name | | p |
+  p := rowan projectNamed: name.
+  out nextPutAll: name asString; tab;
+    nextPutAll: (field value: [p loadedCommitId]); tab;
+    nextPutAll: (field value: [p isDirty printString]); tab;
+    nextPutAll: (field value: [p repositoryRootPath]); tab;
+    nextPutAll: (field value: [p packageNames size printString]); lf].
+^ out contents`;
+
+/** Parse what PROJECTS_QUERY answered. */
+export function parseProjects(text: string): LoadedProject[] {
+  return text
+    .split('\n')
+    .filter((line) => line.includes('\t'))
+    .map((line) => {
+      const [name = '', commit = '', dirty = '', root = '', packages = ''] = line.split('\t');
+      return { name, commit, dirty: dirty === 'true', root, packages: Number(packages) || 0 };
+    });
+}
+
+/** A row below the user's apps: a group, a project in it, or Grail's standard library. */
+export type LoadedNode =
+  | { kind: 'group'; label: 'Runtime' | 'System'; children: LoadedNode[] }
+  | { kind: 'loaded'; label: string; project: LoadedProject; children: LoadedNode[] }
+  | { kind: 'stdlib'; modules: number; children: LoadedNode[] };
+
+/**
+ * Runtime (what GemDB installs: Grail, with its Python standard library as one
+ * row, and the MCP server), then System (everything else Rowan has loaded,
+ * which came with the engine), by name. A group with nothing in it is left out.
+ */
+export function loadedGroups(projects: LoadedProject[], stdlibModules: number): LoadedNode[] {
+  const runtime: LoadedNode[] = [];
+  for (const { project: name, label } of RUNTIME_PROJECTS) {
+    const project = projects.find((p) => p.name === name);
+    if (!project) continue;
+    const children: LoadedNode[] =
+      name === 'Grail' && stdlibModules > 0
+        ? [{ kind: 'stdlib', modules: stdlibModules, children: [] }]
+        : [];
+    runtime.push({ kind: 'loaded', label, project, children });
+  }
+  const runtimeNames = new Set(RUNTIME_PROJECTS.map((r) => r.project));
+  const system: LoadedNode[] = projects
+    .filter((p) => !runtimeNames.has(p.name))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((project): LoadedNode => ({ kind: 'loaded', label: project.name, project, children: [] }));
+  return [
+    ...(runtime.length
+      ? [{ kind: 'group' as const, label: 'Runtime' as const, children: runtime }]
+      : []),
+    ...(system.length
+      ? [{ kind: 'group' as const, label: 'System' as const, children: system }]
+      : []),
+  ];
+}
