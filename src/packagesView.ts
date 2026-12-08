@@ -103,6 +103,8 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   private readonly home = os.homedir();
   /** Grail's install is pending: asking now would hold a session the install needs. */
   private installing = false;
+  /** Ends the view's progress bar for that install; undefined when none is showing. */
+  private endInstallProgress: (() => void) | undefined;
 
   constructor(private readonly extensionPath: string) {}
 
@@ -332,6 +334,7 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
     // The first start installs Grail after the database is up. Reading before that finishes
     // fails, and takes a session the install is using: wait for it (onDidAttemptGrailInstall).
     this.installing = this.running && grailNeedsUpdate(this.extensionPath);
+    this.showInstallProgress(this.installing);
     if (!this.running || this.installing) {
       this.answer = undefined;
       this.rebuild();
@@ -362,6 +365,23 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       }
     }
     this.rebuild();
+  }
+
+  /**
+   * The view's own progress bar while Grail installs, so a first start that
+   * takes most of a minute reads as work, not a view that has stopped. One bar
+   * per install: it ends when a read finds the install over or the database down.
+   */
+  private showInstallProgress(installing: boolean): void {
+    if (installing && !this.endInstallProgress) {
+      const over = new Promise<void>((resolve) => {
+        this.endInstallProgress = resolve;
+      });
+      void vscode.window.withProgress({ location: { viewId: VIEW_ID } }, () => over);
+    } else if (!installing && this.endInstallProgress) {
+      this.endInstallProgress();
+      this.endInstallProgress = undefined;
+    }
   }
 
   /** Arrange what was read into rows, with each file as last read. */
