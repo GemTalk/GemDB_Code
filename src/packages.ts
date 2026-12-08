@@ -344,6 +344,7 @@ export function parseDeployed(output: string): DeployedAnswer {
 /** What the view says when it has no rows to show, or one line instead of them. */
 export const MESSAGES = {
   stopped: 'Start GemDB to see what is deployed.',
+  installing: 'Installing Python support…',
   reading: 'Reading what is deployed…',
   empty:
     'Nothing deployed yet. Import a module of your own from a notebook or the GemDB Shell, then commit, and it appears here.',

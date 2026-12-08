@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { isExternalDatabase } from './config';
+import { grailNeedsUpdate, onDidAttemptGrailInstall } from './grail';
 import { errorMessage, log } from './log';
 import {
   DEPLOYED_QUERY,
@@ -85,6 +86,10 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   private inFlight: Promise<void> | undefined;
   private stale = false;
   private readonly home = os.homedir();
+  /** Grail's install is pending: asking now would hold a session the install needs. */
+  private installing = false;
+
+  constructor(private readonly extensionPath: string) {}
 
   /** Read the database again. */
   refresh(): void {
@@ -235,7 +240,10 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   private async read(): Promise<void> {
     this.failure = undefined;
     this.running = isRunning(listProcesses());
-    if (!this.running) {
+    // The first start installs Grail after the database is up. Reading before that finishes
+    // fails, and takes a session the install is using: wait for it (onDidAttemptGrailInstall).
+    this.installing = this.running && grailNeedsUpdate(this.extensionPath);
+    if (!this.running || this.installing) {
       this.answer = undefined;
       this.rebuild();
       return;
@@ -262,6 +270,8 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   private rebuild(): void {
     if (!this.running) {
       this.tree = [{ kind: 'message', text: MESSAGES.stopped }];
+    } else if (this.installing) {
+      this.tree = [{ kind: 'message', text: MESSAGES.installing }];
     } else if (this.failure !== undefined) {
       this.tree = [{ kind: 'message', text: `Could not read what is deployed: ${this.failure}` }];
     } else if (this.answer?.state === 'grail-too-old') {
@@ -295,7 +305,7 @@ function moduleOf(row: Row | undefined): DeployedModule | undefined {
 
 /** Register the view, its commands and its read-only documents. */
 export function registerPackages(context: vscode.ExtensionContext): PackagesProvider {
-  const view = new PackagesProvider();
+  const view = new PackagesProvider(context.extensionPath);
   const treeView = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: view });
   const deployed: vscode.TextDocumentContentProvider = {
     provideTextDocumentContent: (uri) => view.moduleFor(uri)?.source ?? '',
@@ -310,6 +320,8 @@ export function registerPackages(context: vscode.ExtensionContext): PackagesProv
       if (doc.uri.scheme === 'file') view.fileSaved(doc.uri.fsPath);
     }),
     vscode.commands.registerCommand('gemdb.packages.refresh', () => view.refresh()),
+    // Grail's install finished (or failed): what it says now is worth reading.
+    onDidAttemptGrailInstall(() => view.refresh()),
     vscode.commands.registerCommand('gemdb.packages.openFile', async (row: Row) => {
       const module = moduleOf(row);
       if (!module || !hasFile(module)) return;
