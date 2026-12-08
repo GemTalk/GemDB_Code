@@ -2,8 +2,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { isExternalDatabase } from './config';
+import { isExternalDatabase, mcpEnabled } from './config';
 import { grailLabel, grailNeedsUpdate, onDidAttemptGrailInstall } from './grail';
+import { isInstalling, onDidChangeInstalls } from './installs';
 import { mcpLabel } from './mcp';
 import { installedGrailStamp, installedMcpStamp, mcpRouterStatePath } from './paths';
 import { errorMessage, log } from './log';
@@ -17,6 +18,7 @@ import {
   ModuleStatus,
   PackageNode,
   PROJECTS_QUERY,
+  RuntimeState,
   buildTree,
   editsSummary,
   hasFile,
@@ -83,6 +85,15 @@ function statusSuffix(status: ModuleStatus): string {
   return status === 'matches' ? '' : statusText(status, isExternalDatabase());
 }
 
+/** VS Code's own spinning icon, for a row whose work is under way. */
+const SPINNER = new vscode.ThemeIcon('loading~spin');
+
+const NOT_LOADED: Record<RuntimeState, string> = {
+  off: 'off in settings',
+  installing: 'installing…',
+  notInstalled: 'not installed',
+};
+
 function joined(...parts: (string | undefined)[]): string {
   return parts.filter((p) => p !== undefined && p !== '').join(' · ');
 }
@@ -108,12 +119,20 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
 
   constructor(private readonly extensionPath: string) {}
 
-  /** Read the database again. */
+  /**
+   * Read the database again. What is on screen stays there while it reads,
+   * with the view's progress bar running, and is replaced in place when the
+   * read is back: emptying the view to say "Reading…" on every cell, install
+   * and terminal close made it flicker.
+   */
   refresh(): void {
-    this.answer = undefined;
-    this.tree = undefined;
-    if (this.inFlight) this.stale = true;
-    this.emitter.fire(undefined);
+    if (this.inFlight) {
+      this.stale = true;
+    } else if (this.tree) {
+      void this.load();
+    } else {
+      this.emitter.fire(undefined); // nothing shown yet: the read starts when the view asks
+    }
   }
 
   /**
@@ -159,6 +178,24 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       case 'message': {
         const item = new vscode.TreeItem(row.text, None);
         item.tooltip = row.text;
+        if (row.text === MESSAGES.installing || row.text === MESSAGES.reading) {
+          item.iconPath = SPINNER;
+        }
+        return item;
+      }
+      case 'notLoaded': {
+        const item = new vscode.TreeItem(row.label, None);
+        item.description = NOT_LOADED[row.state];
+        item.iconPath =
+          row.state === 'installing'
+            ? SPINNER
+            : new vscode.ThemeIcon('package', new vscode.ThemeColor('disabledForeground'));
+        item.tooltip =
+          row.state === 'off'
+            ? `${row.label} is not installed: it is off in settings.`
+            : row.state === 'installing'
+              ? `GemDB is installing ${row.label} into the database.`
+              : `${row.label} is on, but not in the database yet: see the GemDB log if this lasts past the next start.`;
         return item;
       }
       case 'group': {
@@ -176,11 +213,18 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
         const item = new vscode.TreeItem(row.label, row.children.length ? Collapsed : None);
         const p = row.project;
         // A marker, not words, for a project changed since it was loaded, as Iceberg shows it.
-        item.description = `${p.commit || 'no commit'}${p.dirty ? ' *' : ''}`;
-        item.iconPath = new vscode.ThemeIcon(
-          'package',
-          p.dirty ? new vscode.ThemeColor('gitDecoration.modifiedResourceForeground') : undefined,
+        item.description = joined(
+          `${p.commit || 'no commit'}${p.dirty ? ' *' : ''}`,
+          row.installing ? NOT_LOADED.installing : undefined,
         );
+        item.iconPath = row.installing
+          ? SPINNER
+          : new vscode.ThemeIcon(
+              'package',
+              p.dirty
+                ? new vscode.ThemeColor('gitDecoration.modifiedResourceForeground')
+                : undefined,
+            );
         const md = new vscode.MarkdownString();
         md.appendMarkdown(`**${p.name}**`);
         if (row.label !== p.name) md.appendMarkdown(` (${row.label})`);
@@ -315,16 +359,18 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
   }
 
   private load(): Promise<void> {
-    this.inFlight ??= this.read().finally(() => {
-      this.inFlight = undefined;
-      if (this.stale) {
-        this.stale = false;
-        this.answer = undefined;
-        this.tree = undefined;
-        void this.load();
-      }
-      this.emitter.fire(undefined);
-    });
+    if (!this.inFlight) {
+      this.inFlight = this.read().finally(() => {
+        this.inFlight = undefined;
+        if (this.stale) {
+          this.stale = false;
+          void this.load();
+        }
+        this.emitter.fire(undefined);
+      });
+      const reading = this.inFlight;
+      void vscode.window.withProgress({ location: { viewId: VIEW_ID } }, () => reading);
+    }
     return this.inFlight;
   }
 
@@ -407,7 +453,7 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
         own = nodes.length ? nodes : [{ kind: 'message', text: MESSAGES.empty }];
       }
       const library = this.answer?.state === 'ok' ? (this.answer.builtins ?? []) : [];
-      this.tree = [...own, ...loadedGroups(this.projects ?? [], library)];
+      this.tree = [...own, ...loadedGroups(this.projects ?? [], library, runtimeStates())];
     }
     this.emitter.fire(undefined);
   }
@@ -429,6 +475,18 @@ function withInstalledCommits(projects: LoadedProject[]): LoadedProject[] {
     const label = fromStamp();
     return label === 'unknown' ? p : { ...p, commit: label };
   });
+}
+
+/**
+ * Why a runtime project might be missing from Rowan's list, or that it is
+ * being installed again: the MCP server is off by default, so its row says so
+ * rather than leaving its absence to read as a fault.
+ */
+function runtimeStates(): Partial<Record<string, RuntimeState>> {
+  return {
+    ...(isInstalling('grail') ? { Grail: 'installing' as const } : {}),
+    Mcp: isInstalling('mcp') ? 'installing' : mcpEnabled() ? 'notInstalled' : 'off',
+  };
 }
 
 /** A file's text, or undefined when this machine cannot read it. */
@@ -480,6 +538,8 @@ export function registerPackages(context: vscode.ExtensionContext): PackagesProv
     vscode.commands.registerCommand('gemdb.packages.refresh', () => view.refresh()),
     // Grail's install finished (or failed): what it says now is worth reading.
     onDidAttemptGrailInstall(() => view.refresh()),
+    // An install of Grail or the MCP server started or settled: show it on its row.
+    onDidChangeInstalls(() => view.refresh()),
     // The GemDB Shell and file runs import and commit in their own processes.
     vscode.window.onDidCloseTerminal((terminal) => {
       if (terminal.name.startsWith('GemDB')) view.refresh();

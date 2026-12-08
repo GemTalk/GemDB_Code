@@ -45,6 +45,18 @@ when the MCP server starts or stops (its router state file comes and goes).
 VS Code asks a hidden view for nothing, so these cost nothing while it is
 closed.
 
+A read again keeps what is on screen and runs the view's progress bar until it
+is back, then replaces the rows in place: emptying the view to say "Reading…"
+on every cell, install and terminal close made it flicker. "Reading…" (with a
+spinner) shows only before the first read has anything to show.
+
+Installs show as they happen, not only once they have changed something.
+`installGrail` and `installMcp` run inside `whileInstalling` (`installs.ts`),
+whose `onDidChangeInstalls` the view listens to: while Grail's first install
+runs the view says "Installing Python support…" with a spinner and its bar, and
+an install of the MCP server, or of Grail over an older one, puts a spinner and
+"installing…" on that project's own row.
+
 Drift is judged on the extension's side: the file is read and compared with the
 deployed source, line endings made line feeds and a BOM dropped, as Grail's
 parser reads it. So saving a file, or the window regaining focus, re-colours
@@ -65,7 +77,10 @@ Below, collapsed, as other IDEs put libraries under a project's code:
 library as one expandable row, and the MCP server, project `Mcp`, which is off
 by default); then **System**, everything else Rowan has loaded, which came with
 the engine. Each opens to its Rowan packages. A project Rowan reports dirty gets
-a `*`, not words.
+a `*`, not words. The MCP server always has a row under Runtime: greyed with
+"off in settings" while `gemdb.mcp.enabled` is off, "installing…" while it
+installs, "not installed" if it is on but missing, so its absence never reads as
+a fault.
 
 `UnPackaged` always shows `*` on 4.0 engines: it holds kernel classes the engine
 build generates (the stream classes, `GciLibrary`), and Rowan marks a package

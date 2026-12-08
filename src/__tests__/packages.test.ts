@@ -303,12 +303,14 @@ describe('the Rowan projects below the apps', () => {
         n.kind === 'group'
           ? n.label
           : n.kind === 'loaded'
-            ? `${n.label} ${n.project.commit}${n.project.dirty ? ' *' : ''}`
-            : n.kind === 'stdlib'
-              ? `Python standard library (${n.modules})`
-              : n.kind === 'rowanPackage'
-                ? `[${n.name}]`
-                : `${n.label}${n.path ? '' : ' (package)'}`
+            ? `${n.label} ${n.project.commit}${n.project.dirty ? ' *' : ''}${n.installing ? ' (installing)' : ''}`
+            : n.kind === 'notLoaded'
+              ? `${n.label} (${n.state})`
+              : n.kind === 'stdlib'
+                ? `Python standard library (${n.modules})`
+                : n.kind === 'rowanPackage'
+                  ? `[${n.name}]`
+                  : `${n.label}${n.path ? '' : ' (package)'}`
       }`,
       ...render(n.children, depth + 1),
     ]);
@@ -370,6 +372,37 @@ describe('the Rowan projects below the apps', () => {
       '  Grail ccde366',
     ]);
     expect(loadedGroups([], [])).toEqual([]);
+  });
+
+  it('keeps a row for a runtime project that is not loaded, saying why', () => {
+    const grailOnly = parseProjects('Grail\tccde366\tfalse\t/r\t0\t\n');
+    expect(render(loadedGroups(grailOnly, [], { Mcp: 'off' }))).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+      '  MCP server (off)',
+    ]);
+    expect(render(loadedGroups(grailOnly, [], { Mcp: 'installing' }))).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+      '  MCP server (installing)',
+    ]);
+    expect(render(loadedGroups(grailOnly, [], { Mcp: 'notInstalled' }))).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+      '  MCP server (notInstalled)',
+    ]);
+  });
+
+  it('marks a loaded runtime project that is being installed again', () => {
+    expect(
+      render(loadedGroups(parseProjects(answer), [], { Mcp: 'installing' })).slice(0, 5),
+    ).toEqual([
+      'Runtime',
+      '  Grail ccde366',
+      '    [Grail-Kernel]',
+      '    [Grail-Python]',
+      '  MCP server 7ab1067 (installing)',
+    ]);
   });
 
   it('asks Rowan for every project and its packages, guarding each field', () => {

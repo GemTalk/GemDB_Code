@@ -424,10 +424,25 @@ export function parseProjects(text: string): LoadedProject[] {
     });
 }
 
+/**
+ * Where a runtime project stands apart from what Rowan reports: switched off in
+ * settings, being installed, or due but not in the database (an install that
+ * failed, or one waiting for the next start).
+ */
+export type RuntimeState = 'off' | 'installing' | 'notInstalled';
+
 /** A row below the user's apps: a group, a project in it, or Grail's standard library. */
 export type LoadedNode =
   | { kind: 'group'; label: 'Runtime' | 'System'; children: LoadedNode[] }
-  | { kind: 'loaded'; label: string; project: LoadedProject; children: LoadedNode[] }
+  | {
+      kind: 'loaded';
+      label: string;
+      project: LoadedProject;
+      /** Being installed again (an update): it stays listed meanwhile. */
+      installing?: boolean;
+      children: LoadedNode[];
+    }
+  | { kind: 'notLoaded'; label: string; state: RuntimeState; children: LoadedNode[] }
   | { kind: 'stdlib'; modules: number; children: LoadedNode[] }
   | { kind: 'rowanPackage'; name: string; children: LoadedNode[] }
   | {
@@ -475,20 +490,35 @@ export function nestLibrary(modules: LibraryModule[]): LoadedNode[] {
  * row, and the MCP server), then System (everything else Rowan has loaded,
  * which came with the engine), by name. A group with nothing in it is left out.
  */
-export function loadedGroups(projects: LoadedProject[], library: LibraryModule[]): LoadedNode[] {
+export function loadedGroups(
+  projects: LoadedProject[],
+  library: LibraryModule[],
+  runtimeStates: Partial<Record<string, RuntimeState>> = {},
+): LoadedNode[] {
   const packagesOf = (p: LoadedProject): LoadedNode[] =>
     p.packageNames.map((name) => ({ kind: 'rowanPackage' as const, name, children: [] }));
   const runtime: LoadedNode[] = [];
   for (const { project: name, label } of RUNTIME_PROJECTS) {
     const project = projects.find((p) => p.name === name);
-    if (!project) continue;
+    const state = runtimeStates[name];
+    if (!project) {
+      // Listed anyway when GemDB knows why it is missing, so it never appears from nowhere.
+      if (state) runtime.push({ kind: 'notLoaded', label, state, children: [] });
+      continue;
+    }
     const children: LoadedNode[] = [
       ...(name === 'Grail' && library.length > 0
         ? [{ kind: 'stdlib' as const, modules: library.length, children: nestLibrary(library) }]
         : []),
       ...packagesOf(project),
     ];
-    runtime.push({ kind: 'loaded', label, project, children });
+    runtime.push({
+      kind: 'loaded',
+      label,
+      project,
+      ...(state === 'installing' ? { installing: true } : {}),
+      children,
+    });
   }
   const runtimeNames = new Set(RUNTIME_PROJECTS.map((r) => r.project));
   const system: LoadedNode[] = projects

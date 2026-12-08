@@ -2,12 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 
 /**
- * The Packages view while Grail installs: it says so, and shows the view's own
- * progress bar until the install is over, so a first start does not read as a
- * view that has stopped.
+ * The Packages view as it reads and as GemDB installs: it shows that work is
+ * going on (the view's progress bar, a spinner on a message row, the row of
+ * the thing being installed) without emptying itself to do so.
  */
 
-const state = vi.hoisted(() => ({ running: true, grailPending: true }));
+const state = vi.hoisted(() => ({
+  running: true,
+  grailPending: false,
+  mcpEnabled: false,
+  projects: 'Grail\tccde366\tfalse\t/r\t1\tGrail-Kernel\n',
+  /** While set, every database read waits for it. */
+  gate: undefined as Promise<void> | undefined,
+}));
 
 vi.mock('../processes', () => ({
   listProcesses: () => [],
@@ -19,12 +26,34 @@ vi.mock('../grail', async () => {
   return { ...actual, grailNeedsUpdate: () => state.grailPending };
 });
 
-vi.mock('../savedObjects', () => ({
-  extensionQuery: () => Promise.reject(new Error('no database in a unit test')),
+vi.mock('../config', async () => {
+  const actual = await vi.importActual<typeof import('../config')>('../config');
+  return { ...actual, mcpEnabled: () => state.mcpEnabled };
+});
+
+vi.mock('../pythonQueries', () => ({
+  oneShotPythonQuery: (source: string) => source,
+  parsePythonAnswer: (raw: string) => ({ value: 'ok', output: raw }),
 }));
+
+vi.mock('../savedObjects', async () => {
+  const { PROJECTS_QUERY } = await vi.importActual<typeof import('../packages')>('../packages');
+  return {
+    extensionQuery: async (query: string) => {
+      if (state.gate) await state.gate;
+      if (query === PROJECTS_QUERY) return state.projects;
+      if (query.startsWith('System abortTransaction')) return 'fresh';
+      return JSON.stringify({ state: 'ok', builtins: [], modules: [] });
+    },
+  };
+});
 
 const { PackagesProvider, VIEW_ID } = await import('../packagesView');
 const { MESSAGES } = await import('../packages');
+const { whileInstalling } = await import('../installs');
+
+type View = InstanceType<typeof PackagesProvider>;
+type Row = ReturnType<View['getChildren']>[number];
 
 /** Each progress the view started, and whether it has finished. */
 function watchProgress(): Array<{ options: unknown; done: boolean }> {
@@ -44,18 +73,43 @@ function watchProgress(): Array<{ options: unknown; done: boolean }> {
   return started;
 }
 
-/** Ask the view for its rows and let its read finish. */
-async function show(view: InstanceType<typeof PackagesProvider>): Promise<string[]> {
-  view.getChildren();
-  await vi.waitFor(() => expect(view.getChildren()[0]?.kind).not.toBeUndefined());
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  return view.getChildren().map((row) => (row.kind === 'message' ? row.text : row.kind));
+/** Let every pending read settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+/** The view's top rows as text, once its read has finished. */
+async function show(view: View): Promise<string[]> {
+  view.getChildren();
+  await settle();
+  return view.getChildren().map(text);
+}
+
+function text(row: Row): string {
+  const item = new PackagesProvider('/ext').getTreeItem(row);
+  return [item.label, item.description].filter(Boolean).join(' · ');
+}
+
+function runtimeRows(view: View): Row[] {
+  const runtime = view.getChildren().find((r) => text(r) === 'Runtime');
+  return runtime ? view.getChildren(runtime) : [];
+}
+
+function icon(view: View, row: Row): string | undefined {
+  return (view.getTreeItem(row).iconPath as vscode.ThemeIcon | undefined)?.id;
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  state.running = true;
+  state.grailPending = false;
+  state.mcpEnabled = false;
+  state.projects = 'Grail\tccde366\tfalse\t/r\t1\tGrail-Kernel\n';
+  state.gate = undefined;
+});
 
 describe('the Packages view while Grail installs', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
-    state.running = true;
     state.grailPending = true;
   });
 
@@ -64,20 +118,19 @@ describe('the Packages view while Grail installs', () => {
     const view = new PackagesProvider('/ext');
 
     expect(await show(view)).toEqual([MESSAGES.installing]);
-    expect(started).toHaveLength(1);
-    expect(started[0]?.options).toEqual({ location: { viewId: VIEW_ID } });
-    expect(started[0]?.done).toBe(false);
+    const bars = started.filter((s) => !s.done);
+    expect(bars).toHaveLength(1);
+    expect(bars[0]?.options).toEqual({ location: { viewId: VIEW_ID } });
 
     // Asked again while still installing: the same bar, not a second one.
     view.refresh();
-    await show(view);
-    expect(started).toHaveLength(1);
+    await settle();
+    expect(started.filter((s) => !s.done)).toHaveLength(1);
 
     state.grailPending = false;
     view.refresh();
-    await show(view);
-    await vi.waitFor(() => expect(started[0]?.done).toBe(true));
-    expect(started).toHaveLength(1);
+    await settle();
+    expect(started.every((s) => s.done)).toBe(true);
   });
 
   it('ends the bar if the database stops before the install finishes', async () => {
@@ -88,13 +141,87 @@ describe('the Packages view while Grail installs', () => {
     state.running = false;
     view.refresh();
     expect(await show(view)).toEqual([MESSAGES.stopped]);
-    await vi.waitFor(() => expect(started[0]?.done).toBe(true));
+    expect(started.every((s) => s.done)).toBe(true);
   });
 
-  it('shows no bar when nothing is installing', async () => {
+  it('puts a spinner beside the message', async () => {
+    watchProgress();
+    const view = new PackagesProvider('/ext');
+    await show(view);
+    expect(icon(view, view.getChildren()[0] as Row)).toBe('loading~spin');
+  });
+});
+
+describe('the Packages view as it reads', () => {
+  it('says it is reading, with a spinner, only before it has anything to show', () => {
+    watchProgress();
+    const view = new PackagesProvider('/ext');
+    const first = view.getChildren();
+    expect(first.map(text)).toEqual([MESSAGES.reading]);
+    expect(icon(view, first[0] as Row)).toBe('loading~spin');
+  });
+
+  it('keeps its rows on screen while it reads again, with the bar running', async () => {
     const started = watchProgress();
-    state.grailPending = false;
-    await show(new PackagesProvider('/ext'));
-    expect(started).toHaveLength(0);
+    const view = new PackagesProvider('/ext');
+    const before = await show(view);
+    expect(before).toContain('Runtime');
+    const finished = started.length;
+
+    let open = (): void => {};
+    state.gate = new Promise((resolve) => {
+      open = resolve;
+    });
+    view.refresh();
+    await settle();
+    expect(view.getChildren().map(text)).toEqual(before);
+    expect(started.slice(finished).some((s) => !s.done)).toBe(true);
+
+    state.projects += 'Rowan\t9bef1eb33\tfalse\t/gs\t1\tRowan-Kernel\n';
+    state.gate = undefined;
+    open();
+    await settle();
+    expect(view.getChildren().map(text)).toEqual([...before, 'System']);
+    expect(started.every((s) => s.done)).toBe(true);
+  });
+});
+
+describe('the MCP server under Runtime', () => {
+  it('is listed, greyed, when it is off in settings', async () => {
+    watchProgress();
+    const view = new PackagesProvider('/ext');
+    await show(view);
+    expect(runtimeRows(view).map(text)).toEqual([
+      'Grail · ccde366',
+      'MCP server · off in settings',
+    ]);
+  });
+
+  it('shows a spinner on its own row while it installs, then its commit', async () => {
+    watchProgress();
+    state.mcpEnabled = true;
+    const view = new PackagesProvider('/ext');
+    await show(view);
+
+    let finish = (): void => {};
+    const install = whileInstalling(
+      'mcp',
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    view.refresh();
+    await settle();
+    const [, mcp] = runtimeRows(view);
+    expect(text(mcp as Row)).toBe('MCP server · installing…');
+    expect(icon(view, mcp as Row)).toBe('loading~spin');
+
+    state.projects += 'Mcp\t7ab1067\tfalse\t/m\t1\tMcp-Core\n';
+    finish();
+    await install;
+    view.refresh();
+    await settle();
+    expect(runtimeRows(view).map(text)).toEqual(['Grail · ccde366', 'MCP server · 7ab1067']);
   });
 });
