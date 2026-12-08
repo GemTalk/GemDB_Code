@@ -168,8 +168,28 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
         item.tooltip = md;
         return item;
       }
+      case 'rowanPackage': {
+        const item = new vscode.TreeItem(row.name, None);
+        item.iconPath = new vscode.ThemeIcon('symbol-namespace');
+        item.tooltip = `Rowan package ${row.name}`;
+        return item;
+      }
+      case 'library': {
+        const item = new vscode.TreeItem(row.label, row.children.length ? Collapsed : None);
+        item.iconPath = new vscode.ThemeIcon(row.children.length ? 'package' : 'symbol-file');
+        item.tooltip = row.path ? `${row.name}\n${row.path}` : row.name;
+        if (row.path) {
+          item.resourceUri = vscode.Uri.file(row.path);
+          item.command = {
+            command: 'vscode.open',
+            title: 'Open File',
+            arguments: [vscode.Uri.file(row.path)],
+          };
+        }
+        return item;
+      }
       case 'stdlib': {
-        const item = new vscode.TreeItem('Python standard library', None);
+        const item = new vscode.TreeItem('Python standard library', Collapsed);
         item.description = `${row.modules} modules`;
         item.iconPath = new vscode.ThemeIcon('library');
         item.tooltip = 'The Python modules that ship with Grail and are deployed in the database.';
@@ -342,8 +362,8 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
         );
         own = nodes.length ? nodes : [{ kind: 'message', text: MESSAGES.empty }];
       }
-      const builtin = this.answer?.state === 'ok' ? (this.answer.builtinCount ?? 0) : 0;
-      this.tree = [...own, ...loadedGroups(this.projects ?? [], builtin)];
+      const library = this.answer?.state === 'ok' ? (this.answer.builtins ?? []) : [];
+      this.tree = [...own, ...loadedGroups(this.projects ?? [], library)];
     }
     this.emitter.fire(undefined);
   }

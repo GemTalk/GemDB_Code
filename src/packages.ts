@@ -304,8 +304,8 @@ export function editsSummary(edits: DeployedEdit[]): string {
 
 /**
  * The Python that reads what is deployed, printing one line of JSON. Grail's
- * own modules are dropped before they cross the wire: their source is most of
- * the bytes and the view leaves them out anyway.
+ * own modules cross the wire as names and paths only: their source is most of
+ * the bytes, and the view lists them under Grail without comparing them.
  */
 export const DEPLOYED_QUERY = `import json as _json
 try:
@@ -316,14 +316,14 @@ except (ImportError, AttributeError):
 else:
     try:
         _rows = _deployed()
-        print(_json.dumps({"state": "ok", "builtinCount": sum(1 for _d in _rows if _d["builtin"]), "modules": [_d for _d in _rows if not _d["builtin"]]}))
+        print(_json.dumps({"state": "ok", "builtins": [{"name": _d["name"], "path": _d["path"]} for _d in _rows if _d["builtin"] and _d["app"] is None], "modules": [_d for _d in _rows if not _d["builtin"]]}))
     except NotImplementedError:
         print(_json.dumps({"state": "rowan-too-old"}))
 `;
 
 /** What the deployed query answered. */
 export type DeployedAnswer =
-  | { state: 'ok'; modules: DeployedModule[]; builtinCount?: number }
+  | { state: 'ok'; modules: DeployedModule[]; builtins?: LibraryModule[] }
   | { state: 'grail-too-old' }
   | { state: 'rowan-too-old' };
 
@@ -364,6 +364,14 @@ export interface LoadedProject {
   /** Where it was loaded from; empty when Rowan cannot say. */
   root: string;
   packages: number;
+  /** Its Rowan packages, by name. */
+  packageNames: string[];
+}
+
+/** A module that ships with Grail: what the view needs to list it and open its file. */
+export interface LibraryModule {
+  name: string;
+  path: string | null;
 }
 
 /**
@@ -377,7 +385,8 @@ export const RUNTIME_PROJECTS: readonly { project: string; label: string }[] = [
 
 /**
  * Smalltalk answering one line per loaded Rowan project: name, loaded commit,
- * dirty, where it was loaded from, and how many packages, tab-separated. Each
+ * dirty, where it was loaded from, how many packages, and their names
+ * (comma-separated), tab-separated. Each
  * field is guarded: a project Rowan has no repository for (UnPackaged) cannot
  * say where it came from, and that must not lose the others.
  */
@@ -392,7 +401,8 @@ rowan projectNames asSortedCollection do: [:name | | p |
     nextPutAll: (field value: [p loadedCommitId]); tab;
     nextPutAll: (field value: [p isDirty printString]); tab;
     nextPutAll: (field value: [p repositoryRootPath]); tab;
-    nextPutAll: (field value: [p packageNames size printString]); lf].
+    nextPutAll: (field value: [p packageNames size printString]); tab;
+    nextPutAll: (field value: [| s | s := WriteStream on: String new. p packageNames asSortedCollection do: [:each | s nextPutAll: each] separatedBy: [s nextPut: $,]. s contents]); lf].
 ^ out contents`;
 
 /** Parse what PROJECTS_QUERY answered. */
@@ -401,8 +411,16 @@ export function parseProjects(text: string): LoadedProject[] {
     .split('\n')
     .filter((line) => line.includes('\t'))
     .map((line) => {
-      const [name = '', commit = '', dirty = '', root = '', packages = ''] = line.split('\t');
-      return { name, commit, dirty: dirty === 'true', root, packages: Number(packages) || 0 };
+      const [name = '', commit = '', dirty = '', root = '', packages = '', names = ''] =
+        line.split('\t');
+      return {
+        name,
+        commit,
+        dirty: dirty === 'true',
+        root,
+        packages: Number(packages) || 0,
+        packageNames: names ? names.split(',') : [],
+      };
     });
 }
 
@@ -410,29 +428,78 @@ export function parseProjects(text: string): LoadedProject[] {
 export type LoadedNode =
   | { kind: 'group'; label: 'Runtime' | 'System'; children: LoadedNode[] }
   | { kind: 'loaded'; label: string; project: LoadedProject; children: LoadedNode[] }
-  | { kind: 'stdlib'; modules: number; children: LoadedNode[] };
+  | { kind: 'stdlib'; modules: number; children: LoadedNode[] }
+  | { kind: 'rowanPackage'; name: string; children: LoadedNode[] }
+  | {
+      kind: 'library';
+      /** The last part of its dotted name. */
+      label: string;
+      name: string;
+      /** Its file, absent for a package whose own module is not deployed. */
+      path?: string;
+      children: LoadedNode[];
+    };
+
+/** Grail's modules nested by dotted name, as the user's are (`nestByName`). */
+export function nestLibrary(modules: LibraryModule[]): LoadedNode[] {
+  type Branch = { name: string; path?: string; kids: Map<string, Branch> };
+  const top = new Map<string, Branch>();
+  for (const module of modules) {
+    let level = top;
+    const parts = module.name.split('.');
+    parts.forEach((part, i) => {
+      let branch = level.get(part);
+      if (!branch) {
+        branch = { name: parts.slice(0, i + 1).join('.'), kids: new Map() };
+        level.set(part, branch);
+      }
+      if (i === parts.length - 1 && module.path) branch.path = module.path;
+      level = branch.kids;
+    });
+  }
+  const toNodes = (level: Map<string, Branch>): LoadedNode[] =>
+    [...level.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, branch]) => ({
+        kind: 'library' as const,
+        label,
+        name: branch.name,
+        ...(branch.path ? { path: branch.path } : {}),
+        children: toNodes(branch.kids),
+      }));
+  return toNodes(top);
+}
 
 /**
  * Runtime (what GemDB installs: Grail, with its Python standard library as one
  * row, and the MCP server), then System (everything else Rowan has loaded,
  * which came with the engine), by name. A group with nothing in it is left out.
  */
-export function loadedGroups(projects: LoadedProject[], stdlibModules: number): LoadedNode[] {
+export function loadedGroups(projects: LoadedProject[], library: LibraryModule[]): LoadedNode[] {
+  const packagesOf = (p: LoadedProject): LoadedNode[] =>
+    p.packageNames.map((name) => ({ kind: 'rowanPackage' as const, name, children: [] }));
   const runtime: LoadedNode[] = [];
   for (const { project: name, label } of RUNTIME_PROJECTS) {
     const project = projects.find((p) => p.name === name);
     if (!project) continue;
-    const children: LoadedNode[] =
-      name === 'Grail' && stdlibModules > 0
-        ? [{ kind: 'stdlib', modules: stdlibModules, children: [] }]
-        : [];
+    const children: LoadedNode[] = [
+      ...(name === 'Grail' && library.length > 0
+        ? [{ kind: 'stdlib' as const, modules: library.length, children: nestLibrary(library) }]
+        : []),
+      ...packagesOf(project),
+    ];
     runtime.push({ kind: 'loaded', label, project, children });
   }
   const runtimeNames = new Set(RUNTIME_PROJECTS.map((r) => r.project));
   const system: LoadedNode[] = projects
     .filter((p) => !runtimeNames.has(p.name))
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((project): LoadedNode => ({ kind: 'loaded', label: project.name, project, children: [] }));
+    .map((project): LoadedNode => ({
+      kind: 'loaded',
+      label: project.name,
+      project,
+      children: packagesOf(project),
+    }));
   return [
     ...(runtime.length
       ? [{ kind: 'group' as const, label: 'Runtime' as const, children: runtime }]
