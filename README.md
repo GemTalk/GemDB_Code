@@ -604,6 +604,37 @@ gemdb main.py list
 To look at the namespace's data from the GemDB Shell or through the MCP server, call
 `gemdb.use_namespace("my-app")` first.
 
+### Packages
+
+The **Packages** view in the GemDB Code sidebar shows the Python deployed in your database, and how
+each module stands against its file. A module is deployed once you import it and commit: the
+database then holds it for every session.
+
+Your own modules come first, by app (**Default** is the namespace you get without
+`gemdb.use_namespace()`), then by project (the folder holding the nearest `pyproject.toml`, or the
+folder of the top-level package), then by package. Each module says one of:
+
+- **matches file**: the file is what is deployed
+- **file changed since deploy**: importing it again would rebuild it
+- **edited in the database**: something rebound one of its functions or globals and committed, so
+  it matches no file; the tooltip names what was edited
+- **file not found**: its file was deleted or moved (**file not on this machine** for an external
+  database)
+
+A package or app shows the most urgent status beneath it. Click a module to compare the deployed
+source with its file, or to open the file; the buttons on a row do each of those, and **Show Deployed
+Source** opens what the database holds.
+
+Below your code, collapsed, are the Rowan projects loaded in the database: **Runtime** is what GemDB
+Code installs for Python to run on (Grail, with its Python standard library, and the MCP server, when
+it is on), and **System** is what came with the database engine. Each shows the commit it was loaded
+from, with `*` when Rowan reports it changed since it was loaded.
+
+The view reads the database when it is shown, when the database starts or stops, after a notebook
+cell, and when a GemDB Shell or a file run closes. Saving a file, or coming back to VS Code after
+editing one elsewhere, updates its status without reading the database. **Refresh** (↻) reads again
+now. The view changes nothing in the database.
+
 ### Notebooks
 
 GemDB Notebooks are ordinary `.ipynb` files. A notebook you create with **New GemDB Notebook** uses
