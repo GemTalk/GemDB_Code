@@ -1,0 +1,341 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { isExternalDatabase } from './config';
+import { errorMessage, log } from './log';
+import {
+  DEPLOYED_QUERY,
+  DeployedAnswer,
+  DeployedModule,
+  MESSAGES,
+  ModuleStatus,
+  PackageNode,
+  buildTree,
+  editsSummary,
+  hasFile,
+  parseDeployed,
+  projectRoot,
+  shortPath,
+  statusOf,
+  statusText,
+} from './packages';
+import { isRunning, listProcesses } from './processes';
+import { oneShotPythonQuery, parsePythonAnswer } from './pythonQueries';
+import { extensionQuery } from './savedObjects';
+
+/**
+ * The Packages view: what Python is deployed in the database, by app, project
+ * and module, and how each module stands against its file (docs/packages.md,
+ * step 5). Read-only: it opens files, shows the source a module was built
+ * from, and compares the two, and deploys nothing.
+ *
+ * It reads `gemdb.modules.deployed()` in the extension's own session, queued
+ * with the other views' reads there (`extensionQuery`: a session runs one
+ * evaluation at a time), only when it is shown and when the database starts or
+ * stops, never on a timer. Whether a file has changed is the extension's own
+ * comparison of the file with the source the database holds, so saving a file
+ * re-colours the view without asking the database anything.
+ */
+
+export const VIEW_ID = 'gemdbPackages';
+export const DEPLOYED_SCHEME = 'gemdb-deployed';
+
+type Row = PackageNode | { kind: 'message'; text: string };
+
+/** The deployed source of `module` as a read-only document. */
+export function deployedUri(module: DeployedModule): vscode.Uri {
+  return vscode.Uri.from({
+    scheme: DEPLOYED_SCHEME,
+    path: `/${module.app ?? 'Default'}/${module.name}.py`,
+  });
+}
+
+const ICON: Record<ModuleStatus, [string, string | undefined]> = {
+  edited: ['edit', 'gitDecoration.modifiedResourceForeground'],
+  changed: ['diff-modified', 'gitDecoration.modifiedResourceForeground'],
+  unreadable: ['warning', 'problemsWarningIcon.foreground'],
+  nofile: ['circle-slash', undefined],
+  matches: ['pass', 'testing.iconPassed'],
+};
+
+function statusIcon(status: ModuleStatus): vscode.ThemeIcon {
+  const [id, color] = ICON[status];
+  return new vscode.ThemeIcon(id, color ? new vscode.ThemeColor(color) : undefined);
+}
+
+/** " · file changed since deploy" for anything but a match, nothing for a match. */
+function statusSuffix(status: ModuleStatus): string {
+  return status === 'matches' ? '' : statusText(status, isExternalDatabase());
+}
+
+function joined(...parts: (string | undefined)[]): string {
+  return parts.filter((p) => p !== undefined && p !== '').join(' · ');
+}
+
+export class PackagesProvider implements vscode.TreeDataProvider<Row> {
+  private readonly emitter = new vscode.EventEmitter<Row | undefined>();
+  readonly onDidChangeTreeData = this.emitter.event;
+  private answer: DeployedAnswer | undefined;
+  private failure: string | undefined;
+  private running = false;
+  private tree: Row[] | undefined;
+  /** What each module's file held when last read: undefined when unreadable. */
+  private files = new Map<string, string | undefined>();
+  private inFlight: Promise<void> | undefined;
+  private stale = false;
+  private readonly home = os.homedir();
+
+  /** Read the database again. */
+  refresh(): void {
+    this.answer = undefined;
+    this.tree = undefined;
+    if (this.inFlight) this.stale = true;
+    this.emitter.fire(undefined);
+  }
+
+  /**
+   * A file was saved: if a deployed module was built from it, read it again
+   * and re-colour the view. The database is not asked.
+   */
+  fileSaved(file: string): void {
+    if (!this.files.has(file)) return;
+    this.files.set(file, readText(file));
+    this.rebuild();
+  }
+
+  /** The deployed module a document of the deployed scheme shows. */
+  moduleFor(uri: vscode.Uri): DeployedModule | undefined {
+    if (this.answer?.state !== 'ok') return undefined;
+    return this.answer.modules.find((m) => deployedUri(m).path === uri.path);
+  }
+
+  statusOf(module: DeployedModule): ModuleStatus {
+    return statusOf(module, hasFile(module) ? this.files.get(module.path as string) : undefined);
+  }
+
+  getTreeItem(row: Row): vscode.TreeItem {
+    const { Collapsed, Expanded, None } = vscode.TreeItemCollapsibleState;
+    switch (row.kind) {
+      case 'message': {
+        const item = new vscode.TreeItem(row.text, None);
+        item.tooltip = row.text;
+        return item;
+      }
+      case 'app': {
+        const item = new vscode.TreeItem(row.label, Expanded);
+        item.description = joined(
+          row.project ? shortPath(row.project, this.home) : undefined,
+          statusSuffix(row.status),
+        );
+        item.iconPath = new vscode.ThemeIcon('database');
+        item.tooltip = row.app
+          ? `App ${row.app}`
+          : 'The default namespace: modules imported without gemdb.use_namespace()';
+        item.contextValue = 'gemdbPackagesApp';
+        return item;
+      }
+      case 'project': {
+        const item = new vscode.TreeItem(shortPath(row.folder, this.home), Collapsed);
+        item.description = statusSuffix(row.status);
+        item.iconPath = new vscode.ThemeIcon('folder');
+        item.tooltip = row.folder;
+        item.resourceUri = vscode.Uri.file(row.folder);
+        return item;
+      }
+      case 'nofile': {
+        const item = new vscode.TreeItem('No file', Collapsed);
+        item.description = 'built from source with no file';
+        item.iconPath = new vscode.ThemeIcon('circle-slash');
+        return item;
+      }
+      case 'module': {
+        const item = new vscode.TreeItem(row.label, row.children.length ? Collapsed : None);
+        const module = row.module;
+        if (!module) {
+          item.description = statusSuffix(row.status);
+          item.iconPath = new vscode.ThemeIcon('package');
+          item.tooltip = `${row.name}: a package whose own module is not deployed`;
+          return item;
+        }
+        const status = this.statusOf(module);
+        item.id = `${module.app ?? ''}|${module.name}`;
+        item.iconPath = statusIcon(status);
+        item.description = joined(
+          statusSuffix(status),
+          hasFile(module) ? shortPath(module.path as string, this.home) : undefined,
+        );
+        item.tooltip = this.tooltip(module, status);
+        const hasLocalFile = status !== 'unreadable' && status !== 'nofile';
+        item.contextValue = [
+          'gemdbPackagesModule',
+          hasLocalFile ? 'hasFile' : '',
+          status === 'changed' || (status === 'edited' && hasLocalFile) ? 'differs' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        // A click shows what matters most: how it differs, else the file, else what was deployed.
+        item.command =
+          status === 'changed' || (status === 'edited' && hasLocalFile)
+            ? { command: 'gemdb.packages.compare', title: 'Compare', arguments: [row] }
+            : hasLocalFile
+              ? { command: 'gemdb.packages.openFile', title: 'Open File', arguments: [row] }
+              : {
+                  command: 'gemdb.packages.showDeployed',
+                  title: 'Show Deployed',
+                  arguments: [row],
+                };
+        return item;
+      }
+    }
+  }
+
+  private tooltip(module: DeployedModule, status: ModuleStatus): vscode.MarkdownString {
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown(`**${module.name}**`);
+    if (module.app) md.appendMarkdown(` in app \`${module.app}\``);
+    md.appendMarkdown('\n\n');
+    if (hasFile(module)) md.appendMarkdown(`Built from \`${module.path as string}\`\n\n`);
+    const what: Record<ModuleStatus, string> = {
+      matches: 'The file is what is deployed.',
+      changed: 'The file has changed since this was deployed: importing it again would rebuild it.',
+      edited:
+        'Changed in the database since it was deployed, so it no longer matches its file.' +
+        (module.edits.length ? ` Edited: ${editsSummary(module.edits)}.` : ''),
+      unreadable: isExternalDatabase()
+        ? 'Its file is not on this machine, so it cannot be compared.'
+        : 'Its file is not there any more: deleted or moved since it was deployed.',
+      nofile: 'Built from source with no file.',
+    };
+    md.appendMarkdown(what[status]);
+    return md;
+  }
+
+  getChildren(row?: Row): Row[] {
+    if (row) return row.kind === 'message' ? [] : row.children;
+    if (this.tree) return this.tree;
+    void this.load();
+    return [{ kind: 'message', text: MESSAGES.reading }];
+  }
+
+  private load(): Promise<void> {
+    this.inFlight ??= this.read().finally(() => {
+      this.inFlight = undefined;
+      if (this.stale) {
+        this.stale = false;
+        this.answer = undefined;
+        this.tree = undefined;
+        void this.load();
+      }
+      this.emitter.fire(undefined);
+    });
+    return this.inFlight;
+  }
+
+  private async read(): Promise<void> {
+    this.failure = undefined;
+    this.running = isRunning(listProcesses());
+    if (!this.running) {
+      this.answer = undefined;
+      this.rebuild();
+      return;
+    }
+    try {
+      const result = parsePythonAnswer(await extensionQuery(oneShotPythonQuery(DEPLOYED_QUERY)));
+      if (result.value.startsWith('Error')) throw new Error(result.value);
+      this.answer = parseDeployed(result.output);
+    } catch (e) {
+      this.answer = undefined;
+      this.failure = errorMessage(e);
+      log(`Packages: could not read what is deployed: ${this.failure}`);
+    }
+    this.files = new Map();
+    if (this.answer?.state === 'ok') {
+      for (const module of this.answer.modules) {
+        if (hasFile(module)) this.files.set(module.path as string, readText(module.path as string));
+      }
+    }
+    this.rebuild();
+  }
+
+  /** Arrange what was read into rows, with each file as last read. */
+  private rebuild(): void {
+    if (!this.running) {
+      this.tree = [{ kind: 'message', text: MESSAGES.stopped }];
+    } else if (this.failure !== undefined) {
+      this.tree = [{ kind: 'message', text: `Could not read what is deployed: ${this.failure}` }];
+    } else if (this.answer?.state === 'grail-too-old') {
+      this.tree = [{ kind: 'message', text: MESSAGES.grailTooOld }];
+    } else if (this.answer?.state === 'rowan-too-old') {
+      this.tree = [{ kind: 'message', text: MESSAGES.rowanTooOld }];
+    } else if (this.answer?.state === 'ok') {
+      const nodes = buildTree(
+        this.answer.modules,
+        (m) => this.statusOf(m),
+        (m) => projectRoot(m, (file) => fs.existsSync(file)),
+      );
+      this.tree = nodes.length ? nodes : [{ kind: 'message', text: MESSAGES.empty }];
+    }
+    this.emitter.fire(undefined);
+  }
+}
+
+/** A file's text, or undefined when this machine cannot read it. */
+function readText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function moduleOf(row: Row | undefined): DeployedModule | undefined {
+  return row?.kind === 'module' ? row.module : undefined;
+}
+
+/** Register the view, its commands and its read-only documents. */
+export function registerPackages(context: vscode.ExtensionContext): PackagesProvider {
+  const view = new PackagesProvider();
+  const treeView = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: view });
+  const deployed: vscode.TextDocumentContentProvider = {
+    provideTextDocumentContent: (uri) => view.moduleFor(uri)?.source ?? '',
+  };
+  context.subscriptions.push(
+    treeView,
+    treeView.onDidChangeVisibility((event) => {
+      if (event.visible) view.refresh();
+    }),
+    vscode.workspace.registerTextDocumentContentProvider(DEPLOYED_SCHEME, deployed),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.uri.scheme === 'file') view.fileSaved(doc.uri.fsPath);
+    }),
+    vscode.commands.registerCommand('gemdb.packages.refresh', () => view.refresh()),
+    vscode.commands.registerCommand('gemdb.packages.openFile', async (row: Row) => {
+      const module = moduleOf(row);
+      if (!module || !hasFile(module)) return;
+      await vscode.window.showTextDocument(vscode.Uri.file(module.path as string));
+    }),
+    vscode.commands.registerCommand('gemdb.packages.showDeployed', async (row: Row) => {
+      const module = moduleOf(row);
+      if (!module) return;
+      const doc = await vscode.workspace.openTextDocument(deployedUri(module));
+      await vscode.languages.setTextDocumentLanguage(doc, 'python');
+      await vscode.window.showTextDocument(doc, { preview: true });
+    }),
+    vscode.commands.registerCommand('gemdb.packages.compare', async (row: Row) => {
+      const module = moduleOf(row);
+      if (!module || !hasFile(module)) return;
+      try {
+        await vscode.commands.executeCommand(
+          'vscode.diff',
+          deployedUri(module),
+          vscode.Uri.file(module.path as string),
+          `${module.name}: deployed ↔ ${path.basename(module.path as string)}`,
+        );
+      } catch (e) {
+        void vscode.window.showErrorMessage(`Could not compare ${module.name}: ${errorMessage(e)}`);
+      }
+    }),
+  );
+  return view;
+}

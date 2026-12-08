@@ -714,6 +714,14 @@ export const workspace = {
   ): Disposable {
     return new Disposable(() => {});
   },
+  /** The Packages view saves nothing here; a save only re-colours it. */
+  onDidSaveTextDocument(_listener: (doc: unknown) => void): Disposable {
+    return new Disposable(() => {});
+  },
+  /** The Packages view's deployed-source documents. */
+  registerTextDocumentContentProvider(_scheme: string, _provider: unknown): Disposable {
+    return new Disposable(() => {});
+  },
   onDidChangeConfiguration(listener: ConfigurationListener): Disposable {
     __configurationListeners.push(listener);
     return new Disposable(() => {
