@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 
@@ -14,6 +17,8 @@ const state = vi.hoisted(() => ({
   projects: 'Grail\tccde366\tfalse\t/r\t1\tGrail-Kernel\n',
   /** While set, every database read waits for it. */
   gate: undefined as Promise<void> | undefined,
+  /** What `gemdb.modules.deployed()` answers. */
+  modules: [] as unknown[],
 }));
 
 vi.mock('../processes', () => ({
@@ -43,7 +48,7 @@ vi.mock('../savedObjects', async () => {
       if (state.gate) await state.gate;
       if (query === PROJECTS_QUERY) return state.projects;
       if (query.startsWith('System abortTransaction')) return 'fresh';
-      return JSON.stringify({ state: 'ok', builtins: [], modules: [] });
+      return JSON.stringify({ state: 'ok', builtins: [], modules: state.modules });
     },
   };
 });
@@ -106,6 +111,7 @@ beforeEach(() => {
   state.mcpEnabled = false;
   state.projects = 'Grail\tccde366\tfalse\t/r\t1\tGrail-Kernel\n';
   state.gate = undefined;
+  state.modules = [];
 });
 
 describe('the Packages view while Grail installs', () => {
@@ -223,5 +229,60 @@ describe('the MCP server under Runtime', () => {
     view.refresh();
     await settle();
     expect(runtimeRows(view).map(text)).toEqual(['Grail · ccde366', 'MCP server · 7ab1067']);
+  });
+});
+
+describe('a package whose own module is deployed', () => {
+  /** shop/__init__.py matches; shop.models was edited in the database; shop.old's file is gone. */
+  function deployShop(): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pkgview-'));
+    const dir = path.join(root, 'shop');
+    fs.mkdirSync(dir);
+    const init = path.join(dir, '__init__.py');
+    fs.writeFileSync(init, 'NAME = "shop"\n');
+    const module = (name: string, file: string, source: string, edits: unknown[] = []) => ({
+      app: null,
+      name,
+      path: file,
+      fingerprint: '1',
+      source,
+      dirty: false,
+      builtin: false,
+      edits,
+    });
+    state.modules = [
+      module('shop', init, 'NAME = "shop"\n'),
+      module('shop.models', path.join(dir, 'models.py'), 'RATE = 4\n', [
+        { kind: 'changed', name: 'RATE', old: 'RATE = 4', new: null },
+      ]),
+      module('shop.old', path.join(dir, 'old.py'), 'X = 1\n'),
+    ];
+    return root;
+  }
+
+  async function shopRow(view: View): Promise<Row> {
+    const [app] = await show(view).then(() => view.getChildren());
+    const shop = view.getChildren(app).find((r) => text(r).startsWith('shop'));
+    if (!shop) throw new Error('no shop row');
+    return shop;
+  }
+
+  it('shows the most urgent status beneath it on its icon', async () => {
+    deployShop();
+    watchProgress();
+    const view = new PackagesProvider('/ext');
+    expect(icon(view, await shopRow(view))).toBe('edit');
+  });
+
+  it('keeps its own status in its text, and says in its tooltip what is beneath it', async () => {
+    deployShop();
+    watchProgress();
+    const view = new PackagesProvider('/ext');
+    const shop = await shopRow(view);
+    const item = view.getTreeItem(shop);
+    expect(String(item.description)).not.toMatch(/edited|not found/);
+    expect((item.tooltip as vscode.MarkdownString).value).toContain(
+      'Beneath it: 1 edited in the database, 1 file not found.',
+    );
   });
 });

@@ -29,6 +29,7 @@ import {
   shortPath,
   statusOf,
   statusText,
+  URGENCY,
 } from './packages';
 import { isRunning, listProcesses } from './processes';
 import { oneShotPythonQuery, parsePythonAnswer } from './pythonQueries';
@@ -300,12 +301,14 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
         }
         const status = this.statusOf(module);
         item.id = `${module.app ?? ''}|${module.name}`;
-        item.iconPath = statusIcon(status);
+        // The icon carries the most urgent status beneath a package, so a collapsed one still
+        // warns; the text stays the package module's own.
+        item.iconPath = statusIcon(row.status);
         item.description = joined(
           statusSuffix(status),
           hasFile(module) ? shortPath(module.path as string, this.home) : undefined,
         );
-        item.tooltip = this.tooltip(module, status);
+        item.tooltip = this.tooltip(module, status, this.beneath(row.children));
         const hasLocalFile = status !== 'unreadable' && status !== 'nofile';
         item.contextValue = [
           'gemdbPackagesModule',
@@ -330,7 +333,20 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
     }
   }
 
-  private tooltip(module: DeployedModule, status: ModuleStatus): vscode.MarkdownString {
+  /** The status of every deployed module beneath a package's row. */
+  private beneath(children: PackageNode[]): ModuleStatus[] {
+    return children.flatMap((child) =>
+      child.kind === 'module'
+        ? [...(child.module ? [this.statusOf(child.module)] : []), ...this.beneath(child.children)]
+        : [],
+    );
+  }
+
+  private tooltip(
+    module: DeployedModule,
+    status: ModuleStatus,
+    beneath: ModuleStatus[] = [],
+  ): vscode.MarkdownString {
     const md = new vscode.MarkdownString();
     md.appendMarkdown(`**${module.name}**`);
     if (module.app) md.appendMarkdown(` in app \`${module.app}\``);
@@ -348,6 +364,11 @@ export class PackagesProvider implements vscode.TreeDataProvider<Row> {
       nofile: 'Built from source with no file.',
     };
     md.appendMarkdown(what[status]);
+    const counts = URGENCY.filter((s) => s !== 'matches')
+      .map((s) => [s, beneath.filter((b) => b === s).length] as const)
+      .filter(([, n]) => n > 0)
+      .map(([s, n]) => `${n} ${statusText(s, isExternalDatabase())}`);
+    if (counts.length) md.appendMarkdown(`\n\nBeneath it: ${counts.join(', ')}.`);
     return md;
   }
 
