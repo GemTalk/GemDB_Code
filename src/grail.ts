@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import * as vscode from 'vscode';
+import { whileInstalling } from './installs';
 import { dbPassword, dbUser, rootPath, stoneName } from './config';
 import { platformKey, sharedLibraryExtension } from './platform';
 import { errorMessage, log, logStep } from './log';
@@ -239,6 +240,14 @@ function listShellScripts(dir: string): string[] {
  * reads as a hang.
  */
 export function installGrail(
+  extensionPath: string,
+  progress: vscode.Progress<{ message?: string }>,
+): Promise<void> {
+  // Views show the install while it runs (installs.ts), not only once it has changed something.
+  return whileInstalling('grail', () => runGrailInstaller(extensionPath, progress));
+}
+
+function runGrailInstaller(
   extensionPath: string,
   progress: vscode.Progress<{ message?: string }>,
 ): Promise<void> {

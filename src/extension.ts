@@ -59,6 +59,7 @@ import { GemDbStatusBar } from './statusBar';
 import { refreshSessions, showSessions, vscodeSessionsWorld } from './sessionsView';
 import { registerStatistics } from './statistics';
 import { openTodaysStatistics, startPruningStatistics } from './statmonitor';
+import { registerPackages } from './packagesView';
 import { StatusViewProvider, onRunningChange } from './statusView';
 import {
   SETUP_OUTCOME,
@@ -110,8 +111,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // the status panel sees the database start or stop; it is registered below. So does an open
   // Sessions tab.
   const savedObjectsView: { refresh?: () => void } = {};
+  // Packages reads what is deployed only while the database runs, likewise.
+  const packagesView: { refresh?: () => void } = {};
   const runningChanged = onRunningChange(() => {
     savedObjectsView.refresh?.();
+    packagesView.refresh?.();
     refreshSessions();
   });
   const status = new StatusViewProvider(extensionPath, (state) => {
@@ -132,9 +136,16 @@ export function activate(context: vscode.ExtensionContext): void {
   // changes, so it re-reads after every cell: a cell is where commits happen.
   const savedObjects = registerSavedObjects(context);
   savedObjectsView.refresh = () => savedObjects.refresh();
+  // Packages shows what Python is deployed and how each module stands against its file.
+  const packages = registerPackages(context);
+  packagesView.refresh = () => packages.refresh();
   // The Inspector opens from a Variables row or a Persisted Objects row.
   context.subscriptions.push(registerInspector(extensionPath, savedObjects));
-  const notebooks = new GemDbNotebookController(extensionPath, () => savedObjects.refresh());
+  // After a cell both re-read: a cell is where commits, and imports, happen.
+  const notebooks = new GemDbNotebookController(extensionPath, () => {
+    savedObjects.refresh();
+    packages.refresh();
+  });
   context.subscriptions.push(notebooks);
 
   // The MCP server is offered to this editor for free: VS Code has an API for

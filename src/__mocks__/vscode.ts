@@ -64,6 +64,13 @@ export function __resetSettings(): void {
 /** Command ids registered so far, so a test can assert on them or invoke one. */
 export const __commands = new Map<string, (...args: unknown[]) => unknown>();
 
+export class RelativePattern {
+  constructor(
+    readonly base: string,
+    readonly pattern: string,
+  ) {}
+}
+
 export class Disposable {
   constructor(private readonly callOnDispose: () => void) {}
   static from(...disposables: { dispose(): unknown }[]): Disposable {
@@ -447,7 +454,11 @@ export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } a
 export const InputBoxValidationSeverity = { Info: 1, Warning: 2, Error: 3 } as const;
 
 export class MarkdownString {
-  constructor(readonly value: string = '') {}
+  constructor(public value: string = '') {}
+  appendMarkdown(text: string): this {
+    this.value += text;
+    return this;
+  }
 }
 
 export class TreeItem {
@@ -713,6 +724,24 @@ export const workspace = {
     _listener: (event: { files: { oldUri: unknown; newUri: unknown }[] }) => void,
   ): Disposable {
     return new Disposable(() => {});
+  },
+  /** The Packages view saves nothing here; a save only re-colours it. */
+  onDidSaveTextDocument(_listener: (doc: unknown) => void): Disposable {
+    return new Disposable(() => {});
+  },
+  /** The Packages view's deployed-source documents. */
+  registerTextDocumentContentProvider(_scheme: string, _provider: unknown): Disposable {
+    return new Disposable(() => {});
+  },
+  /** The Packages view watches the MCP router's state file; nothing changes here. */
+  createFileSystemWatcher(_pattern: unknown) {
+    const none = (_listener: (uri: unknown) => void): Disposable => new Disposable(() => {});
+    return {
+      onDidCreate: none,
+      onDidChange: none,
+      onDidDelete: none,
+      dispose(): void {},
+    };
   },
   onDidChangeConfiguration(listener: ConfigurationListener): Disposable {
     __configurationListeners.push(listener);

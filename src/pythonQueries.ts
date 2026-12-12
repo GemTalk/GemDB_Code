@@ -132,23 +132,34 @@ export async function runPython(
   return runPythonInSession(sessionFor(owner), source, owner.key, onOutput);
 }
 
-/** Run Python with no persistent globals — a one-shot evaluation. */
-export async function runPythonOnce(source: string, onOutput?: OutputSink): Promise<PyResult> {
-  return framed(
-    executeAsync(
-      buildQuery(
-        `| r |
+const ONE_SHOT = `| r |
        r := dispatcher evaluateSource: src.
        r == (System myUserProfile symbolList objectNamed: #'None')
          ifTrue: ['']
-         ifFalse: [r @env1:__repr__]`,
-        source,
-        onOutput !== undefined,
-      ),
-      onOutput,
-      { redDots: true },
-    ),
+         ifFalse: [r @env1:__repr__]`;
+
+/** Run Python with no persistent globals — a one-shot evaluation. */
+export async function runPythonOnce(source: string, onOutput?: OutputSink): Promise<PyResult> {
+  return framed(
+    executeAsync(buildQuery(ONE_SHOT, source, onOutput !== undefined), onOutput, {
+      redDots: true,
+    }),
   );
+}
+
+/**
+ * The Smalltalk of a one-shot Python evaluation, for a caller that runs it
+ * itself — a view whose reads queue on the extension's session
+ * (`extensionQuery`), which refuses a second run while one is going.
+ * `parsePythonAnswer` reads what it answers.
+ */
+export function oneShotPythonQuery(source: string): string {
+  return buildQuery(ONE_SHOT, source, false);
+}
+
+/** What a `oneShotPythonQuery` answered: what it printed, and its result. */
+export function parsePythonAnswer(raw: string): PyResult {
+  return splitFramed(raw);
 }
 
 /**

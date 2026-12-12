@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A Packages view.** The sidebar lists the Python deployed in your database, by app, project and
+  package, and says whether each module matches its file, has changed on disk since it was deployed,
+  or was edited in the database. Click a module to compare the deployed source with the file. Below
+  your code, the Rowan projects in the database: Grail and the MCP server under **Runtime**, and
+  what came with the database engine under **System**. Read-only.
+
 ### Changed
 
 - **The database engine is GemStone 4.0.0.a10.** Keep your database: as with the last engine move,

@@ -193,6 +193,12 @@
           "icon": "resources/gemdb-sidebar.svg",
           "name": "Persisted Objects",
           "type": "tree"
+        },
+        {
+          "id": "gemdbPackages",
+          "icon": "resources/gemdb-sidebar.svg",
+          "name": "Packages",
+          "type": "tree"
         }
       ],
       "debug": [
@@ -504,6 +510,30 @@
         "title": "Restore a Saved Stack…",
         "category": "GemDB",
         "icon": "$(debug-alt)"
+      },
+      {
+        "command": "gemdb.packages.refresh",
+        "title": "Refresh Packages",
+        "category": "GemDB",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gemdb.packages.openFile",
+        "title": "Open File",
+        "category": "GemDB",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "gemdb.packages.showDeployed",
+        "title": "Show Deployed Source",
+        "category": "GemDB",
+        "icon": "$(database)"
+      },
+      {
+        "command": "gemdb.packages.compare",
+        "title": "Compare Deployed with File",
+        "category": "GemDB",
+        "icon": "$(diff)"
       }
     ],
     "menus": {
@@ -609,6 +639,11 @@
           "command": "gemdb.restoreStack",
           "when": "view == gemdbStatus && gemdb.running && gemdb.hasSavedStacks",
           "group": "navigation@5"
+        },
+        {
+          "command": "gemdb.packages.refresh",
+          "when": "view == gemdbPackages",
+          "group": "navigation@1"
         }
       ],
       "editor/title/run": [
@@ -699,6 +734,18 @@
         {
           "command": "gemdb.openTodaysStatistics",
           "when": "!gemdb.externalDatabase"
+        },
+        {
+          "command": "gemdb.packages.openFile",
+          "when": "false"
+        },
+        {
+          "command": "gemdb.packages.showDeployed",
+          "when": "false"
+        },
+        {
+          "command": "gemdb.packages.compare",
+          "when": "false"
         }
       ],
       "debug/variables/context": [
@@ -775,6 +822,21 @@
           "command": "gemdb.savedObjects.revert",
           "when": "(view == gemdbSavedObjects || view == gemdbSavedObjectsDebug) && viewItem =~ / gemdbChanged$/",
           "group": "8_revert@1"
+        },
+        {
+          "command": "gemdb.packages.compare",
+          "when": "view == gemdbPackages && viewItem =~ /\\bdiffers\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "gemdb.packages.openFile",
+          "when": "view == gemdbPackages && viewItem =~ /\\bhasFile\\b/",
+          "group": "inline@2"
+        },
+        {
+          "command": "gemdb.packages.showDeployed",
+          "when": "view == gemdbPackages && viewItem =~ /^gemdbPackagesModule/",
+          "group": "inline@3"
         }
       ],
       "debug/callstack/context": [

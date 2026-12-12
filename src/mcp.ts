@@ -4,6 +4,7 @@ import * as net from 'net';
 import * as path from 'path';
 import { execFileSync, spawn } from 'child_process';
 import * as vscode from 'vscode';
+import { whileInstalling } from './installs';
 import {
   DB_USER,
   adminAccount,
@@ -155,6 +156,14 @@ export function recordMcpInstalled(extensionPath: string): void {
  * is forked, after this returns.
  */
 export function installMcp(
+  extensionPath: string,
+  progress?: vscode.Progress<{ message?: string }>,
+): Promise<void> {
+  // Views show the install while it runs (installs.ts), not only once it has changed something.
+  return whileInstalling('mcp', () => runMcpInstaller(extensionPath, progress));
+}
+
+function runMcpInstaller(
   extensionPath: string,
   progress?: vscode.Progress<{ message?: string }>,
 ): Promise<void> {
