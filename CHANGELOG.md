@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The database engine is GemStone 4.0.0.a10.** Keep your database: as with the last engine move,
+  the first start after updating asks to upgrade it in place, keeps a copy of the original
+  (`db/data/extent0.dbf.pre-4.0.0.a8`), and puts that copy back if anything goes wrong. A database
+  GemDB 1.9.0 made (GemStone 4.0.0.a5) is upgraded straight to a10 as well.
 - **A newer Python runtime.** `logging.warning()` and an unconfigured logger print to stderr, as in
   CPython, where they used to print nothing. `calendar`, `configparser` and `locale` are CPython's
   own modules, and `datetime`, `time.struct_time`, `os.stat_result` and the `io` file classes

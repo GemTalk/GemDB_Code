@@ -159,6 +159,18 @@ for item in "${REQUIRED[@]}"; do
     fi
 done
 
+# The engine upgrade needs GemStone's kernel upgrade script for the pinned
+# engine. No 4.0 alpha ships one, so until a product does, Grail carries a copy
+# per version (scripts/upgrade/<version>/); upgrade_engine.sh prefers the
+# product's. Without either, every upgrade offered to a user would fail at its
+# first step, after the bundle had built cleanly -- so it fails here instead.
+if [ ! -f "$GEMSTONE/upgrade/upgradeImage.topaz" ] &&
+    [ ! -f "$SRC/scripts/upgrade/$PINNED_ENGINE_VERSION/upgradeImage.topaz" ]; then
+    echo "ERROR: engine $PINNED_ENGINE_VERSION ships no upgrade/upgradeImage.topaz and Grail" >&2
+    echo "  carries none in scripts/upgrade/$PINNED_ENGINE_VERSION/ -- the engine upgrade needs one." >&2
+    exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # Build the CPython shim against the pinned engine.
 # ---------------------------------------------------------------------------

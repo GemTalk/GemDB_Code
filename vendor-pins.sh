@@ -89,7 +89,25 @@
 #   - CPython conformance: Argument Clinic signatures and refusals, buffer
 #     protocol (PEP 688) and memoryview, descriptors and metaclasses, f-string
 #     and lexer errors, and more of CPython 3.14's test corpus passing.
-PINNED_GRAIL_REF=4d5790905d8211c138bda69581d3485b72c19a70
+# Since 4d57909, main as of 2026-12-11 (298997e), 161 PRs. Taken for the move
+# to GemStone 4.0.0.a10 and for the Packages view:
+#   - #2436: scripts/upgrade_engine.sh moves a database from a8 to a10, with a
+#     workaround for each of the three defects on the way (Grail's
+#     docs/Upgrading_GemStone.md, items 9-11), and scripts/upgrade/4.0.0.a10/
+#     carries GemStone's upgradeImage.topaz, which no alpha ships.
+#   - #2424: every module build is recorded with Rowan's source registry, and
+#     gemdb.modules.deployed() lists what is deployed, its source as built and
+#     what was edited in the database -- what the Packages view reads.
+#   - install.sh needs 4.0.0.a8 or later, and fails when its redeploy of stale
+#     modules does not finish (scripts/redeploy_verdict.sh); GemDB's own
+#     resources/install-grail.sh still only warns there.
+#   - The IR code generator builds module bodies and class statements, and
+#     more of CPython's behaviour: class bodies, enums, locals(), per-thread
+#     exception state, time zones, docstrings, regex Unicode classes.
+# Verified on stock 4.0.0.a10: the full suite (9129 SUnit tests and every
+# script), the upgrade test from 4d57909 on a8 through upgrade_engine.sh to
+# a10 as gemdb (286 passed), and check_rowan_floor.py against 4d57909.
+PINNED_GRAIL_REF=298997e1b2f0b1906d4ffe2a6172d4fd06b76d77
 
 # mcp_server: 0.9.0 (main as of 2026-10-19), 20 commits (9 PRs) on from the
 # previous pin (d836520) -- and, like Grail, NOW A ROWAN PROJECT (#57). Its six

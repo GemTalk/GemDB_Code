@@ -257,9 +257,11 @@ move orphans every existing database, and the guard is what turns that into a
 sentence.
 
 Since a8 there is an upgrade to offer, for the pairs GemDB has measured
-(`ENGINE_UPGRADES` in `database.ts`, a5 -> a8 so far): no 4.0 alpha ships
-`bin/upgradeImage`, but Grail's `scripts/upgrade_engine.sh --in-place` carries
-the upgrade and a workaround for each defect on the way. `ensureRunning`
+(`ENGINE_UPGRADES` in `database.ts`: a5 -> a8, a8 -> a10, a5 -> a10): no 4.0
+alpha ships `bin/upgradeImage`, but Grail's `scripts/upgrade_engine.sh
+--in-place` carries the upgrade and a workaround for each defect on the way.
+Each pin move has met new defects (a8 -> a10: three, one GemStone's and two
+Rowan's), so a pair is added only once the upgrade has run on it. `ensureRunning`
 checks the extent's version with `copydbf -i` once per window and extent,
 before the processes start, and runs it (`engineUpgrade.ts`): it asks, stops
 the stone and listener **with the previous engine** — a8's `stopstone` cannot
