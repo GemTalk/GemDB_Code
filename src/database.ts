@@ -548,13 +548,19 @@ export function assertDatabaseHasRowan(): void {
  *
  * Pairs rather than a floor, because each is a measurement: Grail's
  * `scripts/upgrade_engine.sh` carries a workaround for every GemStone and Rowan
- * defect met on the way from a5 to a8, and nothing says the next alpha needs
- * the same ones. A pin move adds its pair once the upgrade has been run on it.
+ * defect met on the way, and the next alpha needed new ones -- a8 to a10 met
+ * three (Grail's docs/Upgrading_GemStone.md, items 9-11). A pin move adds its
+ * pair once the upgrade has been run on it, and keeps one from every older
+ * engine a user can still be on: a5 -> a10 is for a database GemDB 1.9.0 made
+ * whose owner skipped 1.10.0. The a5 -> a8 pair stays for anyone who overrides
+ * the engine back to a8. a9 was never pinned, so no database of it exists.
  * Earlier alphas need no pair: a database from before a5 has no Rowan, and
  * `assertDatabaseHasRowan` refuses it whatever the engine.
  */
 export const ENGINE_UPGRADES: readonly { from: string; to: string }[] = [
   { from: '4.0.0.a5', to: '4.0.0.a8' },
+  { from: '4.0.0.a8', to: '4.0.0.a10' },
+  { from: '4.0.0.a5', to: '4.0.0.a10' },
 ];
 
 /**

@@ -239,6 +239,22 @@ describe('judging the database against the engine', () => {
     });
     // An overridden engine the upgrade has not been run against is not offered it.
     expect(judgeRepositoryVersion('4.0.0.a5', '4.0.0.a9').kind).toBe('older');
+    expect(judgeRepositoryVersion('4.0.0.a8', '4.0.0.a9').kind).toBe('older');
+  });
+
+  it('upgrades to a10 from a8, and from a5 for a database 1.10.0 never saw', () => {
+    for (const from of ['4.0.0.a8', '4.0.0.a5']) {
+      expect(ENGINE_UPGRADES).toContainEqual({ from, to: '4.0.0.a10' });
+      expect(judgeRepositoryVersion(from, '4.0.0.a10')).toEqual({
+        kind: 'upgrade',
+        from,
+        to: '4.0.0.a10',
+      });
+    }
+    // a10 sorts after a8 and a9: the alpha number is compared as a number.
+    expect(compareEngineVersions('4.0.0.a8', '4.0.0.a10')).toBe(-1);
+    expect(compareEngineVersions('4.0.0.a10', '4.0.0.a9')).toBe(1);
+    expect(judgeRepositoryVersion('4.0.0.a10', '4.0.0.a8').kind).toBe('newer');
   });
 
   it('sorts everything else into match, older, newer or unknown', () => {
