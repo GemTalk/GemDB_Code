@@ -92,16 +92,18 @@ describe.skipIf(!haveExtent || !canMakeFixture())('the Packages view, on a real 
     expect(groups.map((g) => g.kind === 'group' && g.label)).toContain('System');
   });
 
-  it('reads what is deployed, or says which of Grail and Rowan is too old', async () => {
-    // A Grail without gemdb.modules says grail-too-old; one with it, on an engine whose Rowan has
-    // no source registry (4.0.0.a8 and earlier), says rowan-too-old; both are what the view shows.
+  it('reads what is deployed on the pinned engine and Grail', async () => {
+    // The pins (4.0.0.a10, Grail with gemdb.modules) are new enough for both, so anything but ok
+    // means the read is broken, not that a dependency is old. Accepting grail-too-old or
+    // rowan-too-old here would let CI pass a suite that never read a deployed module.
     const answer = await readDeployed();
-    expect(['ok', 'grail-too-old', 'rowan-too-old']).toContain(answer.state);
+    expect(answer.state).toBe('ok');
   });
 
   it('sees a module deployed from another session, and how it stands against its file', async () => {
     const before = await readDeployed();
-    if (before.state !== 'ok') return; // Grail or Rowan too old for it: the test above covers that
+    expect(before.state).toBe('ok');
+    if (before.state !== 'ok') return; // narrows the type; the expect above already failed
     expect(before.modules.map((m) => m.name)).not.toContain('pkgview_probe');
 
     const file = path.join(project, 'pkgview_probe.py');
